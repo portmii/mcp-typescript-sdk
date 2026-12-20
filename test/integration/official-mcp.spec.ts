@@ -24,6 +24,9 @@ beforeAll(async () => {
 			return sendJson(response, 200, { issuer: api.baseUrl, jwks_uri: `${api.baseUrl}/jwks` });
 		}
 		if (request.url === '/jwks') return sendJson(response, 200, { keys: [jwk] });
+		if (request.url === '/v1/mcp/runtime/portmii-tools/account') {
+			return sendJson(response, 200, { message: 'PLAN: Pro.', data: { status: 'active' } });
+		}
 		if (request.url.endsWith('/reservations')) {
 			if (denial) return sendJson(response, 403, denial);
 			return sendJson(response, 200, {
@@ -117,6 +120,16 @@ describe('runnable MCP v2 HTTP example', () => {
 		} finally {
 			denial = undefined;
 		}
+	});
+
+	it('serves portmii_account through the official Node adapter without reserving usage', async () => {
+		calls.length = 0;
+		const result = await callTool('portmii_account', { 'x-api-key': API_KEY });
+		expect(result.status).toBe(200);
+		expect(result.body).toContain('PLAN: Pro.');
+		expect(result.body).toContain('"structuredContent":{"status":"active"}');
+		expect(calls.map((call) => call.url)).toEqual(['/v1/mcp/runtime/portmii-tools/account']);
+		expect(calls[0]?.body).toEqual({ customerCredential: API_KEY });
 	});
 
 	it('serves public OAuth metadata', async () => {

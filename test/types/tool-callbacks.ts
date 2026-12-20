@@ -40,4 +40,9 @@ export function verifyCallbackTypes(sdk: Portmii): void {
 		content: [{ type: 'text', text: context.mcpReq.method }]
 	});
 	v2.registerTool('no-input', {}, sdk.tool('no-input', v2NoInput));
+
+	sdk.registerPortmiiTools(v1);
+	sdk.registerPortmiiTools(v2, { only: ['account'] });
+	// @ts-expect-error A misspelled Portmii tool name must not compile.
+	sdk.registerPortmiiTools(v2, { only: ['acount'] });
 }

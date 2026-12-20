@@ -30,6 +30,11 @@ export type PortmiiConfig = {
 	authorize?: (decision: PortmiiDecision) => PortmiiAccess | Promise<PortmiiAccess>;
 	/** Called before a tool runs without a usage reservation. Awaited; a thrown error or rejection fails the call. */
 	onUnmetered?: (info: { toolName: string; reason: 'authorized' | 'unavailable' }) => unknown;
+	/**
+	 * Appends Portmii's short text to a tool result when the customer has 5 or fewer calls left,
+	 * so the agent can mention the upgrade link. Default: `false`.
+	 */
+	quotaHints?: boolean;
 } & (
 	| {
 			authType: 'API_KEY';

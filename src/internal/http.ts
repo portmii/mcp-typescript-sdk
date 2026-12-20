@@ -135,7 +135,7 @@ function responseError(status: number, payload: unknown, commit: boolean): Portm
 	const reasonCode = typeof details.reasonCode === 'string' ? details.reasonCode : undefined;
 	const message = commit
 		? 'Portmii usage commit failed'
-		: (upgradeMessage(details.upgrade) ??
+		: (agentHintMessage(details.upgrade) ??
 			(reasonCode && DENIAL_MESSAGES[reasonCode]) ??
 			`Portmii denied tool execution${reasonCode ? ` (${reasonCode})` : ''}`);
 	const ref = typeof details.correlationId === 'string' ? ` [ref: ${details.correlationId}]` : '';
@@ -152,15 +152,15 @@ function responseError(status: number, payload: unknown, commit: boolean): Portm
 }
 
 /** Portmii's agent text with an upgrade link; ignored unless bounded and carrying a safe URL. */
-function upgradeMessage(upgrade: unknown): string | undefined {
-	if (!isRecord(upgrade) || typeof upgrade.message !== 'string' || typeof upgrade.url !== 'string') return undefined;
-	if (upgrade.message.length > 1000 || !upgrade.message.includes(upgrade.url)) return undefined;
+export function agentHintMessage(hint: unknown): string | undefined {
+	if (!isRecord(hint) || typeof hint.message !== 'string' || typeof hint.url !== 'string') return undefined;
+	if (hint.message.length > 1000 || !hint.message.includes(hint.url)) return undefined;
 	try {
-		safeUrl(upgrade.url, 'INVALID_RESPONSE');
+		safeUrl(hint.url, 'INVALID_RESPONSE');
 	} catch {
 		return undefined;
 	}
-	return upgrade.message;
+	return hint.message;
 }
 
 const UNAVAILABLE_REASONS = new Set(['feature_disabled', 'dependency_unavailable']);

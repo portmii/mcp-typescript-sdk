@@ -55,9 +55,29 @@ Set `PORTMII_PROVIDER_KEY` in the environment. Works with the official MCP SDK v
 | `onUnavailable` | yes                             | `'deny'` or `'allow'`: whether tools run while Portmii cannot answer. No default.  |
 | `authorize`     | no                              | Hook for denied calls. Return `'allow'` to run the tool anyway. Default: `'deny'`. |
 | `onUnmetered`   | no                              | Called with `{ toolName, reason }` before a tool runs without a usage reservation. |
+| `quotaHints`    | no                              | Append Portmii's short text when 5 or fewer calls are left. Default `false`.       |
 | `timeoutMs`     | no                              | Per Portmii request. Default `30000`.                                              |
 
 With `API_KEY` and no `serverUrl`, mount the middleware on the MCP route only: `app.use('/mcp', portmii.auth)`.
+
+## Portmii tools
+
+Portmii runs free tools for your customers. They never count against the customer's quota.
+
+```ts
+portmii.registerPortmiiTools(server); // all Portmii tools
+portmii.registerPortmiiTools(server, { only: ['account'] }); // just these
+```
+
+| MCP tool          | What the agent gets                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| `portmii_account` | Plan, calls left in the current period, which tools the plan includes, upgrade link. |
+
+The result has a short text for the agent in `content` and the same facts as `structuredContent`. New Portmii tools appear after an SDK update; pin them with `only`. An unknown name in `only` throws `INVALID_CONFIG`. Arguments of a Portmii tool are checked by Portmii against the tool's type; unknown fields are dropped.
+
+## Quota hints
+
+With `quotaHints: true`, a tool result gets one more text item when the customer has 5 or fewer calls left in the period. It tells the agent how many calls are left and links the upgrade page. Unlimited plans never get it.
 
 ## Who decides access
 
