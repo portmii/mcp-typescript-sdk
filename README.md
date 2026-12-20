@@ -98,6 +98,16 @@ Transient Portmii failures are retried automatically without double billing. `on
 
 Tool calls reject with `PortmiiError` (`code`, optional `status`, `reasonCode`, `correlationId`, `grant`) unless `authorize` or `onUnavailable` allows the call. MCP clients receive its message as an `isError` result, e.g. `Usage limit reached for this tool. Upgrade your plan or wait for the next period. [ref: <correlationId>]`.
 
+When the tool is not in the customer's plan or the usage limit is reached, the message is Portmii's text for the AI agent, with the upgrade link for the customer:
+
+```text
+USAGE LIMIT REACHED: The user's plan has no tool calls left in the current billing period.
+Do not retry this call. Tell the user to upgrade here: https://app.portmii.com/mcp/marketplace/<productId>?ref=agent
+After the user confirms the upgrade, call the tool again. [ref: <correlationId>]
+```
+
+Let the error reach the MCP SDK unchanged so the agent sees this text.
+
 | Code               | Meaning                                                |
 | ------------------ | ------------------------------------------------------ |
 | `INVALID_CONFIG`   | Invalid `createPortmii()` options or tool name.        |

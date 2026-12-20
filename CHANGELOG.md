@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Denials for a tool outside the customer's plan (`entitlement_missing`) or an exhausted usage limit (`usage_limit_exceeded`) now carry Portmii's agent text with an upgrade link as the error message. Older Portmii responses without that text keep the previous messages.
+
 ## 0.2.1 - 01.11.2026
 
 - Updated ci workflow and dependencies.

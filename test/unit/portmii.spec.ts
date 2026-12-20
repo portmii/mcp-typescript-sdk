@@ -297,6 +297,26 @@ describe('errors', () => {
 				() => 1
 			)(context)
 		).rejects.toThrow('Usage limit reached for this tool. Upgrade your plan or wait for the next period. [ref: c2]');
+		const upgrade = {
+			url: 'https://app.portmii.com/mcp/marketplace/p1?ref=agent',
+			message:
+				'UPGRADE REQUIRED: x\nTell the user to upgrade here: https://app.portmii.com/mcp/marketplace/p1?ref=agent'
+		};
+		const deny = (body: Record<string, unknown>) =>
+			withFetch(async () =>
+				Response.json({ reasonCode: 'entitlement_missing', correlationId: 'c3', ...body }, { status: 403 })
+			).tool(
+				'e',
+				() => 1
+			)(context);
+		await expect(deny({ upgrade })).rejects.toThrow(`${upgrade.message} [ref: c3]`);
+		for (const invalid of [
+			{ ...upgrade, url: 'javascript:alert(1)', message: 'javascript:alert(1)' },
+			{ ...upgrade, message: 'no link here' },
+			{ ...upgrade, message: `${upgrade.message}${'x'.repeat(1000)}` }
+		]) {
+			await expect(deny({ upgrade: invalid })).rejects.toThrow('Your plan does not include this tool. [ref: c3]');
+		}
 		await expect(
 			withFetch(async () => Response.json({}, { status: 500 })).tool('e', () => 1)(context)
 		).rejects.toMatchObject({
