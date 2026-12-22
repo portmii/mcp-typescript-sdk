@@ -11,7 +11,8 @@ const portmii = createPortmii({
 	// Your server decides access. Portmii's answer is input, not the decision.
 	onUnavailable: 'deny', // or 'allow' to keep tools running while Portmii is unreachable
 	authorize: ({ reasonCode }) => (reasonCode === 'usage_limit_exceeded' ? 'allow' : 'deny'),
-	onUnmetered: ({ toolName, reason }) => console.warn(`${toolName} ran unmetered (${reason})`)
+	onUnmetered: ({ toolName, reason }) => console.warn(`${toolName} ran unmetered (${reason})`),
+	quotaHints: true // tells the agent when 5 or fewer calls are left
 });
 
 const mcp = createMcpHandler(() => {
@@ -23,6 +24,7 @@ const mcp = createMcpHandler(() => {
 			content: [{ type: 'text', text: `Generated report ${reportId}` }]
 		}))
 	);
+	portmii.registerPortmiiTools(server); // free portmii_account tool: plan, calls left, upgrade link
 	return server;
 });
 

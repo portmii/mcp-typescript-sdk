@@ -1,12 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import { customerAuth, PortmiiAuth, type CustomerAuth } from './internal/auth.js';
-import { invalidResponse, isDenial, isRecord, isUnavailable, PortmiiHttpClient } from './internal/http.js';
+import {
+	agentHintMessage,
+	invalidResponse,
+	isDenial,
+	isRecord,
+	isUnavailable,
+	PortmiiHttpClient
+} from './internal/http.js';
 import { PortmiiError } from './portmii-error.js';
+import { PORTMII_TOOLS, type PortmiiToolDefinition, type PortmiiToolName } from './portmii-tools.js';
 import type { PortmiiConfig, PortmiiMiddleware, PortmiiToolContext } from './types.js';
 
 type ProtectedToolHandler<Input, Output, Context extends PortmiiToolContext> = {
 	(input: Input, context: Context): Promise<Output>;
 	(context: PortmiiToolContext): Promise<Output>;
+};
+
+type PortmiiToolResult = {
+	content: [{ type: 'text'; text: string }];
+	structuredContent: Record<string, unknown>;
+};
+
+/** The part of an official MCP SDK v1 or v2 `McpServer` that `registerPortmiiTools` uses. */
+export type PortmiiToolServer = {
+	registerTool(
+		name: string,
+		// `never`: v1 wants a Zod schema, v2 a Standard Schema; a `zod/v4` object is both, so only the value is passed on.
+		config: { description: string; inputSchema?: never },
+		// MCP passes (input, context) when the tool has an input schema, otherwise (context).
+		callback: (...args: [unknown, PortmiiToolContext] | [PortmiiToolContext]) => Promise<PortmiiToolResult>
+	): unknown;
 };
 
 /** Create with `createPortmii()`. */
@@ -39,32 +63,92 @@ export class Portmii {
 	 * Wraps an MCP tool callback. Each call is authorized and metered by Portmii:
 	 * usage is reserved before `handler` runs, committed on success and released on failure.
 	 * If Portmii denies or is unavailable, `authorize` or `onUnavailable` decides whether `handler` runs unmetered.
+	 *
+	 * `structuredHint: true` also puts the quota hint into `structuredContent.portmiiHint`, for clients that show the
+	 * model only `structuredContent`. A tool with an `outputSchema` must declare that field as an optional string,
+	 * otherwise MCP clients reject the result of an already metered call.
 	 */
 	tool<Input = PortmiiToolContext, Output = unknown, Context extends PortmiiToolContext = PortmiiToolContext>(
 		toolName: string,
-		handler: (input: Input, context: Context) => Output | Promise<Output>
+		handler: (input: Input, context: Context) => Output | Promise<Output>,
+		options: { structuredHint?: boolean } = {}
 	): ProtectedToolHandler<Input, Output, Context> {
 		if (!toolName.trim()) throw new PortmiiError('Tool name is required', { code: 'INVALID_CONFIG' });
 		return async (...args: [Input, Context] | [PortmiiToolContext]) => {
-			const context = args.length === 2 ? args[1] : args[0];
-			const token = context.authInfo?.token ?? context.http?.authInfo?.token;
-			const signal = context.signal ?? context.mcpReq?.signal;
 			// MCP supplies either (input, context) or (context), depending on the tool's schema.
-			return this.run(toolName, customerAuth(token), signal, () => handler(...(args as Parameters<typeof handler>)));
+			const { auth, signal } = this.customerAuthFromContext(args.length === 2 ? args[1] : args[0]);
+			return this.run(
+				toolName,
+				auth,
+				signal,
+				() => handler(...(args as Parameters<typeof handler>)),
+				options.structuredHint === true
+			);
 		};
+	}
+
+	/**
+	 * Registers Portmii's free tools (named `portmii_<name>`, e.g. `portmii_account`) on an official MCP SDK server.
+	 * They never count against the customer's quota. New Portmii tools appear after an SDK update unless `only` is set.
+	 */
+	registerPortmiiTools(server: PortmiiToolServer, options: { only?: readonly PortmiiToolName[] } = {}): void {
+		const names: readonly string[] = options.only ?? PORTMII_TOOLS.map((tool) => tool.name);
+		for (const name of names) {
+			const tool: PortmiiToolDefinition | undefined = PORTMII_TOOLS.find((candidate) => candidate.name === name);
+			if (!tool) throw new PortmiiError(`Unknown Portmii tool: ${name}`, { code: 'INVALID_CONFIG' });
+			const { name: toolName, description, inputSchema } = tool;
+			server.registerTool(
+				`portmii_${toolName}`,
+				inputSchema === undefined ? { description } : { description, inputSchema: inputSchema as never },
+				(...args) =>
+					args.length === 2 ? this.callPortmiiTool(toolName, args[1], args[0]) : this.callPortmiiTool(toolName, args[0])
+			);
+		}
+	}
+
+	private async callPortmiiTool(
+		name: string,
+		context: PortmiiToolContext,
+		input?: unknown
+	): Promise<PortmiiToolResult> {
+		const { auth, signal } = this.customerAuthFromContext(context);
+		signal?.throwIfAborted();
+		const result = await this.http.post(
+			`/v1/mcp/runtime/portmii-tools/${encodeURIComponent(name)}`,
+			// Portmii validates the input against the tool's type and drops fields it does not know.
+			isRecord(input) ? { ...auth, input } : { ...auth },
+			randomUUID(),
+			signal
+		);
+		if (!isRecord(result) || typeof result.message !== 'string' || !isRecord(result.data)) throw invalidResponse();
+		// Some clients (such as Claude Code) show the model only `structuredContent`, so the text must be in both.
+		return {
+			content: [{ type: 'text', text: result.message }],
+			structuredContent: { message: result.message, ...result.data }
+		};
+	}
+
+	/** Customer credential and cancellation signal of one tool call; rejects a credential type `authType` disables. */
+	private customerAuthFromContext(context: PortmiiToolContext): {
+		auth: CustomerAuth;
+		signal: AbortSignal | undefined;
+	} {
+		const auth = customerAuth(context.authInfo?.token ?? context.http?.authInfo?.token);
+		const oauthDisabled = 'accessToken' in auth && this.config.authType === 'API_KEY';
+		const apiKeyDisabled = 'customerCredential' in auth && this.config.authType === 'OAUTH';
+		if (oauthDisabled || apiKeyDisabled) {
+			throw new PortmiiError('Customer authentication method is not enabled', { code: 'ACCESS_DENIED' });
+		}
+		return { auth, signal: context.signal ?? context.mcpReq?.signal };
 	}
 
 	private async run<Output>(
 		toolName: string,
 		auth: CustomerAuth,
 		signal: AbortSignal | undefined,
-		execute: () => Output | Promise<Output>
+		execute: () => Output | Promise<Output>,
+		structuredHint: boolean
 	): Promise<Output> {
-		const oauthDisabled = 'accessToken' in auth && this.config.authType === 'API_KEY';
-		const apiKeyDisabled = 'customerCredential' in auth && this.config.authType === 'OAUTH';
-		if (oauthDisabled || apiKeyDisabled) {
-			throw new PortmiiError('Customer authentication method is not enabled', { code: 'ACCESS_DENIED' });
-		}
 		// Protocol request IDs are client-controlled and may repeat across customers and sessions.
 		const requestId = randomUUID();
 		signal?.throwIfAborted();
@@ -126,6 +210,17 @@ export class Portmii {
 			committed.reservationId !== reservation.reservationId
 		) {
 			throw invalidResponse();
+		}
+		const hint = this.config.quotaHints ? agentHintMessage(reservation.quotaHint) : undefined;
+		if (hint && isRecord(result) && Array.isArray(result.content)) {
+			const content: unknown[] = result.content;
+			return {
+				...result,
+				content: [...content, { type: 'text', text: hint }],
+				...(structuredHint && isRecord(result.structuredContent)
+					? { structuredContent: { ...result.structuredContent, portmiiHint: hint } }
+					: {})
+			};
 		}
 		return result;
 	}

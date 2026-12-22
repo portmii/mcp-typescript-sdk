@@ -297,6 +297,26 @@ describe('errors', () => {
 				() => 1
 			)(context)
 		).rejects.toThrow('Usage limit reached for this tool. Upgrade your plan or wait for the next period. [ref: c2]');
+		const upgrade = {
+			url: 'https://app.portmii.com/mcp/marketplace/p1?ref=agent',
+			message:
+				'UPGRADE REQUIRED: x\nTell the user to upgrade here: https://app.portmii.com/mcp/marketplace/p1?ref=agent'
+		};
+		const deny = (body: Record<string, unknown>) =>
+			withFetch(async () =>
+				Response.json({ reasonCode: 'entitlement_missing', correlationId: 'c3', ...body }, { status: 403 })
+			).tool(
+				'e',
+				() => 1
+			)(context);
+		await expect(deny({ upgrade })).rejects.toThrow(`${upgrade.message} [ref: c3]`);
+		for (const invalid of [
+			{ ...upgrade, url: 'javascript:alert(1)', message: 'javascript:alert(1)' },
+			{ ...upgrade, message: 'no link here' },
+			{ ...upgrade, message: `${upgrade.message}${'x'.repeat(1000)}` }
+		]) {
+			await expect(deny({ upgrade: invalid })).rejects.toThrow('Your plan does not include this tool. [ref: c3]');
+		}
 		await expect(
 			withFetch(async () => Response.json({}, { status: 500 })).tool('e', () => 1)(context)
 		).rejects.toMatchObject({
@@ -439,5 +459,115 @@ describe('errors', () => {
 		expect((await request(portmii(), '/mcp', { 'x-api-key': 'not-a-key' })).status).toBe(401);
 		expect((await request(portmii(), '/mcp', { authorization: `Bearer ${'a'.repeat(9000)}` })).status).toBe(401);
 		expect((await request(portmii(), '/mcp', { authorization: 'Bearer pmcp_ck_bad' })).status).toBe(401);
+	});
+});
+
+describe('Portmii tools and quota hints', () => {
+	const context = { authInfo: { token: API_KEY }, requestId: 1 };
+	const hint = {
+		url: 'https://app.portmii.com/mcp/marketplace/p1?ref=quota-hint',
+		message:
+			'QUOTA LOW: 2 calls left.\nTell the user to upgrade here: https://app.portmii.com/mcp/marketplace/p1?ref=quota-hint'
+	};
+	const sdk = (
+		fetch: typeof globalThis.fetch,
+		options: { quotaHints?: boolean; authType?: PortmiiConfig['authType'] } = {}
+	) =>
+		createPortmii({
+			authType: options.authType ?? 'OAUTH_OR_API_KEY',
+			providerKey: 'pmcp_sk_test',
+			serverUrl: 'http://localhost:3333/mcp',
+			onUnavailable: 'deny',
+			fetch,
+			quotaHints: options.quotaHints === true
+		});
+	const registered = (instance: Portmii, only?: readonly 'account'[]) => {
+		const tools = new Map<
+			string,
+			(...args: [unknown, PortmiiToolContext] | [PortmiiToolContext]) => Promise<unknown>
+		>();
+		instance.registerPortmiiTools(
+			{ registerTool: (name, _config, callback) => tools.set(name, callback) },
+			only ? { only } : undefined
+		);
+		return tools;
+	};
+
+	it('registers account and returns Portmii text and data without metering', async () => {
+		const requests: { path: string; body: unknown }[] = [];
+		const tools = registered(
+			sdk(async (url, init) => {
+				requests.push({ path: (url as URL).pathname, body: JSON.parse(init?.body as string) });
+				return Response.json({ message: 'PLAN: Pro.', data: { status: 'active' } });
+			})
+		);
+		expect([...tools.keys()]).toEqual(['portmii_account']);
+		await expect(tools.get('portmii_account')?.(context)).resolves.toEqual({
+			content: [{ type: 'text', text: 'PLAN: Pro.' }],
+			structuredContent: { message: 'PLAN: Pro.', status: 'active' }
+		});
+		expect(requests).toEqual([
+			{ path: '/v1/mcp/runtime/portmii-tools/account', body: { customerCredential: API_KEY } }
+		]);
+	});
+
+	it('forwards the agent input only when MCP passes an object', async () => {
+		const bodies: unknown[] = [];
+		const account = registered(
+			sdk(async (_url, init) => {
+				bodies.push(JSON.parse(init?.body as string));
+				return Response.json({ message: 'ok', data: { status: 'active' } });
+			})
+		).get('portmii_account');
+		await account?.({ query: 'invoices' }, context);
+		await account?.('not an object', context);
+		expect(bodies).toEqual([
+			{ customerCredential: API_KEY, input: { query: 'invoices' } },
+			{ customerCredential: API_KEY }
+		]);
+	});
+
+	it('rejects unknown names, malformed answers and disabled credential types', async () => {
+		expect(() => registered(sdk(globalThis.fetch), ['acount' as 'account'])).toThrow(
+			expect.objectContaining({ code: 'INVALID_CONFIG' })
+		);
+		expect(registered(sdk(globalThis.fetch), []).size).toBe(0);
+		const malformed = registered(sdk(async () => Response.json({ message: 1, data: {} })));
+		await expect(malformed.get('portmii_account')?.(context)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+		const oauthOnly = registered(sdk(globalThis.fetch, { authType: 'OAUTH' }));
+		await expect(oauthOnly.get('portmii_account')?.(context)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+	});
+
+	it('appends a valid quota hint only when quotaHints is enabled', async () => {
+		const reservationWith = (quotaHint: unknown) => async (url: string | URL | Request) =>
+			(url as URL).pathname.endsWith('/commit')
+				? Response.json({ reservationId: RESERVATION_ID, status: 'COMMITTED' })
+				: Response.json({
+						reservationId: RESERVATION_ID,
+						status: 'RESERVED',
+						expiresAt: new Date(Date.now() + 60_000).toISOString(),
+						quotaHint
+					});
+		const result = { content: [{ type: 'text', text: 'done' }] };
+		const run = (quotaHint: unknown, quotaHints?: boolean) =>
+			sdk(reservationWith(quotaHint), { quotaHints: quotaHints === true }).tool('echo', () => result)(context);
+
+		await expect(run(hint, true)).resolves.toEqual({
+			content: [...result.content, { type: 'text', text: hint.message }]
+		});
+		await expect(run(hint)).resolves.toBe(result);
+		await expect(run({ ...hint, url: 'javascript:alert(1)', message: 'javascript:alert(1)' }, true)).resolves.toBe(
+			result
+		);
+
+		const structured = { ...result, structuredContent: { ok: true } };
+		const runStructured = (options?: { structuredHint: boolean }) =>
+			sdk(reservationWith(hint), { quotaHints: true }).tool('echo', () => structured, options)(context);
+		// Off by default: an undeclared field makes clients reject the result of a tool with an output schema.
+		expect((await runStructured()).structuredContent).toEqual({ ok: true });
+		await expect(runStructured({ structuredHint: true })).resolves.toEqual({
+			content: [...result.content, { type: 'text', text: hint.message }],
+			structuredContent: { ok: true, portmiiHint: hint.message }
+		});
 	});
 });

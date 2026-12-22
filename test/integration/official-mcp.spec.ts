@@ -12,6 +12,7 @@ let api: Awaited<ReturnType<typeof startTestServer>>;
 let server: Server;
 let endpoint: string;
 let privateKey: CryptoKey;
+let denial: Record<string, unknown> | undefined;
 
 beforeAll(async () => {
 	const keys = await generateKeyPair('RS256');
@@ -23,7 +24,11 @@ beforeAll(async () => {
 			return sendJson(response, 200, { issuer: api.baseUrl, jwks_uri: `${api.baseUrl}/jwks` });
 		}
 		if (request.url === '/jwks') return sendJson(response, 200, { keys: [jwk] });
+		if (request.url === '/v1/mcp/runtime/portmii-tools/account') {
+			return sendJson(response, 200, { message: 'PLAN: Pro.', data: { status: 'active' } });
+		}
 		if (request.url.endsWith('/reservations')) {
+			if (denial) return sendJson(response, 403, denial);
 			return sendJson(response, 200, {
 				reservationId: RESERVATION_ID,
 				status: 'RESERVED',
@@ -101,6 +106,30 @@ describe('runnable MCP v2 HTTP example', () => {
 			tool: 'reports.generate'
 		});
 		expect(calls.at(-1)?.url).toBe(`/v1/mcp/runtime/usage/reservations/${RESERVATION_ID}/commit`);
+	});
+
+	it('returns the upgrade text to the agent as an isError tool result', async () => {
+		const url = 'https://app.portmii.com/mcp/marketplace/p1?ref=agent';
+		const message = `UPGRADE REQUIRED: The tool "reports.generate" is not included in the user's current plan.\nDo not retry this call. Tell the user to upgrade here: ${url}`;
+		denial = { reasonCode: 'entitlement_missing', correlationId: 'c1', upgrade: { url, message } };
+		try {
+			const result = await callTool('reports.generate', { 'x-api-key': API_KEY }, { reportId: 'monthly' });
+			expect(result.status).toBe(200);
+			expect(result.body).toContain('"isError":true');
+			expect(result.body).toContain(JSON.stringify(`${message} [ref: c1]`).slice(1, -1));
+		} finally {
+			denial = undefined;
+		}
+	});
+
+	it('serves portmii_account through the official Node adapter without reserving usage', async () => {
+		calls.length = 0;
+		const result = await callTool('portmii_account', { 'x-api-key': API_KEY });
+		expect(result.status).toBe(200);
+		expect(result.body).toContain('PLAN: Pro.');
+		expect(result.body).toContain('"structuredContent":{"message":"PLAN: Pro.","status":"active"}');
+		expect(calls.map((call) => call.url)).toEqual(['/v1/mcp/runtime/portmii-tools/account']);
+		expect(calls[0]?.body).toEqual({ customerCredential: API_KEY });
 	});
 
 	it('serves public OAuth metadata', async () => {
