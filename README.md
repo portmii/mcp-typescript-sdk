@@ -73,11 +73,25 @@ portmii.registerPortmiiTools(server, { only: ['account'] }); // just these
 | ----------------- | ------------------------------------------------------------------------------------ |
 | `portmii_account` | Plan, calls left in the current period, which tools the plan includes, upgrade link. |
 
-The result has a short text for the agent in `content` and the same facts as `structuredContent`. New Portmii tools appear after an SDK update; pin them with `only`. An unknown name in `only` throws `INVALID_CONFIG`. Arguments of a Portmii tool are checked by Portmii against the tool's type; unknown fields are dropped.
+The result has a short text for the agent in `content`. `structuredContent` has the same text as `message`, plus the facts as data, because some clients show the model only `structuredContent`. New Portmii tools appear after an SDK update; pin them with `only`. An unknown name in `only` throws `INVALID_CONFIG`. Arguments of a Portmii tool are checked by Portmii against the tool's type; unknown fields are dropped.
 
 ## Quota hints
 
 With `quotaHints: true`, a tool result gets one more text item when the customer has 5 or fewer calls left in the period. It tells the agent how many calls are left and links the upgrade page. Unlimited plans never get it.
+
+Some clients (such as Claude Code) show the model only `structuredContent`. If your tool returns `structuredContent`, turn on `structuredHint` for it. The hint is then also in `structuredContent.portmiiHint`:
+
+```ts
+server.registerTool(
+	'reports.list',
+	{
+		description: 'List reports',
+		// Required with an output schema: clients reject fields the schema does not declare.
+		outputSchema: { reports: z.array(z.string()), portmiiHint: z.string().optional() }
+	},
+	portmii.tool('reports.list', () => listReports(), { structuredHint: true })
+);
+```
 
 ## Who decides access
 
@@ -121,8 +135,8 @@ Tool calls reject with `PortmiiError` (`code`, optional `status`, `reasonCode`, 
 When the tool is not in the customer's plan or the usage limit is reached, the message is Portmii's text for the AI agent, with the upgrade link for the customer:
 
 ```text
-USAGE LIMIT REACHED: The user's plan has no tool calls left in the current billing period.
-Do not retry this call. Tell the user to upgrade here: https://app.portmii.com/mcp/marketplace/<productId>?ref=agent
+USAGE LIMIT REACHED: The user's plan does not have enough tool calls left for "reports.generate" in the current billing period.
+Do not retry this call. Tell the user to wait for the next billing period or, if a larger plan is available, to upgrade here: https://app.portmii.com/mcp/marketplace/<productId>?ref=agent
 After the user confirms the upgrade, call the tool again. [ref: <correlationId>]
 ```
 

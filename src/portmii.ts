@@ -63,16 +63,27 @@ export class Portmii {
 	 * Wraps an MCP tool callback. Each call is authorized and metered by Portmii:
 	 * usage is reserved before `handler` runs, committed on success and released on failure.
 	 * If Portmii denies or is unavailable, `authorize` or `onUnavailable` decides whether `handler` runs unmetered.
+	 *
+	 * `structuredHint: true` also puts the quota hint into `structuredContent.portmiiHint`, for clients that show the
+	 * model only `structuredContent`. A tool with an `outputSchema` must declare that field as an optional string,
+	 * otherwise MCP clients reject the result of an already metered call.
 	 */
 	tool<Input = PortmiiToolContext, Output = unknown, Context extends PortmiiToolContext = PortmiiToolContext>(
 		toolName: string,
-		handler: (input: Input, context: Context) => Output | Promise<Output>
+		handler: (input: Input, context: Context) => Output | Promise<Output>,
+		options: { structuredHint?: boolean } = {}
 	): ProtectedToolHandler<Input, Output, Context> {
 		if (!toolName.trim()) throw new PortmiiError('Tool name is required', { code: 'INVALID_CONFIG' });
 		return async (...args: [Input, Context] | [PortmiiToolContext]) => {
 			// MCP supplies either (input, context) or (context), depending on the tool's schema.
 			const { auth, signal } = this.customerAuthFromContext(args.length === 2 ? args[1] : args[0]);
-			return this.run(toolName, auth, signal, () => handler(...(args as Parameters<typeof handler>)));
+			return this.run(
+				toolName,
+				auth,
+				signal,
+				() => handler(...(args as Parameters<typeof handler>)),
+				options.structuredHint === true
+			);
 		};
 	}
 
@@ -110,7 +121,11 @@ export class Portmii {
 			signal
 		);
 		if (!isRecord(result) || typeof result.message !== 'string' || !isRecord(result.data)) throw invalidResponse();
-		return { content: [{ type: 'text', text: result.message }], structuredContent: result.data };
+		// Some clients (such as Claude Code) show the model only `structuredContent`, so the text must be in both.
+		return {
+			content: [{ type: 'text', text: result.message }],
+			structuredContent: { message: result.message, ...result.data }
+		};
 	}
 
 	/** Customer credential and cancellation signal of one tool call; rejects a credential type `authType` disables. */
@@ -131,7 +146,8 @@ export class Portmii {
 		toolName: string,
 		auth: CustomerAuth,
 		signal: AbortSignal | undefined,
-		execute: () => Output | Promise<Output>
+		execute: () => Output | Promise<Output>,
+		structuredHint: boolean
 	): Promise<Output> {
 		// Protocol request IDs are client-controlled and may repeat across customers and sessions.
 		const requestId = randomUUID();
@@ -198,7 +214,13 @@ export class Portmii {
 		const hint = this.config.quotaHints ? agentHintMessage(reservation.quotaHint) : undefined;
 		if (hint && isRecord(result) && Array.isArray(result.content)) {
 			const content: unknown[] = result.content;
-			return { ...result, content: [...content, { type: 'text', text: hint }] };
+			return {
+				...result,
+				content: [...content, { type: 'text', text: hint }],
+				...(structuredHint && isRecord(result.structuredContent)
+					? { structuredContent: { ...result.structuredContent, portmiiHint: hint } }
+					: {})
+			};
 		}
 		return result;
 	}

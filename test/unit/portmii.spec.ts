@@ -504,7 +504,7 @@ describe('Portmii tools and quota hints', () => {
 		expect([...tools.keys()]).toEqual(['portmii_account']);
 		await expect(tools.get('portmii_account')?.(context)).resolves.toEqual({
 			content: [{ type: 'text', text: 'PLAN: Pro.' }],
-			structuredContent: { status: 'active' }
+			structuredContent: { message: 'PLAN: Pro.', status: 'active' }
 		});
 		expect(requests).toEqual([
 			{ path: '/v1/mcp/runtime/portmii-tools/account', body: { customerCredential: API_KEY } }
@@ -559,5 +559,15 @@ describe('Portmii tools and quota hints', () => {
 		await expect(run({ ...hint, url: 'javascript:alert(1)', message: 'javascript:alert(1)' }, true)).resolves.toBe(
 			result
 		);
+
+		const structured = { ...result, structuredContent: { ok: true } };
+		const runStructured = (options?: { structuredHint: boolean }) =>
+			sdk(reservationWith(hint), { quotaHints: true }).tool('echo', () => structured, options)(context);
+		// Off by default: an undeclared field makes clients reject the result of a tool with an output schema.
+		expect((await runStructured()).structuredContent).toEqual({ ok: true });
+		await expect(runStructured({ structuredHint: true })).resolves.toEqual({
+			content: [...result.content, { type: 'text', text: hint.message }],
+			structuredContent: { ok: true, portmiiHint: hint.message }
+		});
 	});
 });
